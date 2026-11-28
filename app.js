@@ -77,6 +77,7 @@ function openRecord() {
       showReceipt();
       fields.disabled = false;
       exchangeFields.disabled = false;
+      exchangeStatus.textContent = "Export diagnostics ready.";
       recordStatus.textContent = read.result ? "Saved record loaded." : "Ready to save a record.";
     };
   };
@@ -166,8 +167,10 @@ function validateFields(text, name, type) {
 preparePackage.addEventListener("click", async () => {
   setBusy(true);
   resetPreparedFile();
+  let step = "read saved record from IndexedDB";
   try {
     const saved = await readSavedRecord();
+    step = "check saved receipt metadata";
     const blob = saved?.receipt?.blob;
     if (!blob?.size) throw new Error("Save a test record with a mock receipt first.");
     if (blob.size > MAX_RECEIPT_BYTES) throw new Error("Use a receipt file of 12 MiB or less.");
@@ -176,17 +179,24 @@ preparePackage.addEventListener("click", async () => {
     const { name } = saved.receipt;
     const { type } = blob;
     validateFields(text, name, type);
+    step = "read receipt bytes with FileReader";
     const attachment = { name, type, base64: await receiptBase64(blob) };
+    step = "compute SHA-256 checksum";
     const sha256 = await packageDigest(text, attachment);
+    step = "serialize test package";
     const json = JSON.stringify({ format: "gigbook-test-exchange", version: 1, text, receipt: attachment, sha256 });
+    step = "construct export File";
     preparedFile = new File([json], downloadPackage.download, { type: "text/plain" });
+    step = "create download URL";
     downloadPackage.href = URL.createObjectURL(preparedFile);
     downloadPackage.hidden = false;
+    step = "check system file sharing";
     sharePackage.hidden = !(navigator.share && navigator.canShare?.({ files: [preparedFile] }));
     const availability = sharePackage.hidden ? "Direct share unavailable. Download the file." : "Share or download the file.";
     exchangeStatus.textContent = `${availability} SHA-256: ${sha256}`;
   } catch (error) {
-    exchangeStatus.textContent = `Export failed. ${error.message}`;
+    const detail = error?.message ? `${error.name}: ${error.message}` : "Unknown error";
+    exchangeStatus.textContent = `Export failed (${step}). ${detail}`;
   } finally {
     setBusy(false);
   }
