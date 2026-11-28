@@ -1,0 +1,10 @@
+{
+  "id": "/GigBook/",
+  "name": "GigBook Pages Test",
+  "short_name": "GigBook Test",
+  "start_url": "/GigBook/",
+  "scope": "/GigBook/",
+  "display": "standalone",
+  "background_color": "#f8f7f3",
+  "theme_color": "#f8f7f3"
+}

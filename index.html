@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f8f7f3">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src blob:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <script src="./app.js" defer></script>
+  <title>GigBook Pages Test</title>
+  <style>
+    :root { font: 16px system-ui, sans-serif; color: #212622; background: #f8f7f3; }
+    body { margin: 0; }
+    main { max-width: 32rem; margin: 0 auto; padding: 1.5rem; }
+    h1 { margin-bottom: .4rem; }
+    label, textarea, input, button { display: block; margin-top: .65rem; }
+    label { font-weight: 600; }
+    textarea, input, button { box-sizing: border-box; max-width: 100%; font: inherit; }
+    textarea { width: 100%; min-height: 5rem; padding: .5rem; }
+    button { background: #254630; color: white; border: 0; border-radius: .4rem; padding: .75rem 1rem; }
+    button:disabled { opacity: .55; }
+    img { max-width: 100%; max-height: 18rem; margin-top: 1rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>GigBook Pages Test</h1>
+    <p>Enter made-up text and photograph only a paper mock receipt marked TEST.</p>
+    <p id="offline-status" role="status">Preparing offline shell…</p>
+    <form id="record-form">
+      <fieldset id="record-fields" disabled>
+        <legend>Local test record</legend>
+        <label for="record-text">Record text</label>
+        <textarea id="record-text" maxlength="1000"></textarea>
+        <label for="receipt">Capture receipt</label>
+        <input id="receipt" type="file" accept="image/*" capture="environment">
+        <img id="preview" alt="Test receipt preview" hidden>
+        <p id="attachment-status"></p>
+        <button type="submit">Save record</button>
+      </fieldset>
+    </form>
+    <p id="record-status" role="status">Opening local storage…</p>
+  </main>
+</body>
+</html>
