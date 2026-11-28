@@ -1,11 +1,12 @@
-const CACHE_NAME = "gigbook-pages-probe-shell-v1";
+const CACHE_NAME = "gigbook-pages-probe-shell-v2";
 const scope = new URL(self.registration.scope);
 const shell = ["index.html", "app.js", "manifest.webmanifest"].map(
   (file) => new URL(file, scope).href,
 );
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(shell)));
+  const requests = shell.map((asset) => new Request(asset, { cache: "reload" }));
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(requests)));
 });
 
 self.addEventListener("activate", (event) => {

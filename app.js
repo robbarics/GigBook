@@ -6,6 +6,16 @@ const fields = document.querySelector("#record-fields");
 const recordText = document.querySelector("#record-text");
 const receiptInput = document.querySelector("#receipt");
 const preview = document.querySelector("#preview");
+const exchangeFields = document.querySelector("#exchange-fields");
+const preparePackage = document.querySelector("#prepare-package");
+const sharePackage = document.querySelector("#share-package");
+const downloadPackage = document.querySelector("#download-package");
+const importPackage = document.querySelector("#import-package");
+const exchangeStatus = document.querySelector("#exchange-status");
+const MAX_RECEIPT_BYTES = 12 * 1024 * 1024;
+const MAX_PACKAGE_BYTES = 17 * 1024 * 1024;
+const RECEIPT_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
+let preparedFile;
 let database;
 let receipt;
 let previewUrl;
@@ -66,6 +76,7 @@ function openRecord() {
       receipt = read.result?.receipt;
       showReceipt();
       fields.disabled = false;
+      exchangeFields.disabled = false;
       recordStatus.textContent = read.result ? "Saved record loaded." : "Ready to save a record.";
     };
   };
@@ -83,23 +94,168 @@ receiptInput.addEventListener("change", () => {
   recordStatus.textContent = "Receipt selected. Save the record to keep it.";
 });
 
-form.addEventListener("submit", (event) => {
-  event.preventDefault();
-  fields.disabled = true;
-  try {
+function setBusy(busy) {
+  fields.disabled = busy;
+  exchangeFields.disabled = busy;
+}
+
+function readSavedRecord() {
+  return new Promise((resolve, reject) => {
+    const request = database.transaction("records").objectStore("records").get("test");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function saveRecord(record) {
+  return new Promise((resolve, reject) => {
     const transaction = database.transaction("records", "readwrite");
-    transaction.oncomplete = () => {
-      fields.disabled = false;
-      recordStatus.textContent = "Record saved on this device.";
-    };
-    transaction.onabort = () => {
-      fields.disabled = false;
-      recordStatus.textContent = "Save failed. The previous record is still stored.";
-    };
-    transaction.objectStore("records").put({ text: recordText.value, receipt }, "test");
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error);
+    transaction.objectStore("records").put(record, "test");
+  });
+}
+
+function resetPreparedFile() {
+  if (!preparedFile) return;
+  URL.revokeObjectURL(downloadPackage.href);
+  downloadPackage.removeAttribute("href");
+  downloadPackage.hidden = true;
+  sharePackage.hidden = true;
+  preparedFile = undefined;
+  exchangeStatus.textContent = "";
+}
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  setBusy(true);
+  try {
+    await saveRecord({ text: recordText.value, receipt });
+    resetPreparedFile();
+    recordStatus.textContent = "Record saved on this device.";
   } catch {
-    fields.disabled = false;
-    recordStatus.textContent = "Could not save the local record.";
+    recordStatus.textContent = "Save failed. The previous record is still stored.";
+  } finally {
+    setBusy(false);
+  }
+});
+
+function receiptBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(",", 2)[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function packageDigest(text, { name, type, base64 }) {
+  const data = new TextEncoder().encode(JSON.stringify([text, name, type, base64]));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function validateFields(text, name, type) {
+  if (typeof text !== "string" || text.length > 1000 ||
+      typeof name !== "string" || !name || name.length > 255 ||
+      !RECEIPT_TYPES.has(type)) {
+    throw new Error("Unsupported record text or receipt format.");
+  }
+}
+
+preparePackage.addEventListener("click", async () => {
+  setBusy(true);
+  resetPreparedFile();
+  try {
+    const saved = await readSavedRecord();
+    const blob = saved?.receipt?.blob;
+    if (!blob?.size) throw new Error("Save a test record with a mock receipt first.");
+    if (blob.size > MAX_RECEIPT_BYTES) throw new Error("Use a receipt file of 12 MiB or less.");
+
+    const { text } = saved;
+    const { name } = saved.receipt;
+    const { type } = blob;
+    validateFields(text, name, type);
+    const attachment = { name, type, base64: await receiptBase64(blob) };
+    const sha256 = await packageDigest(text, attachment);
+    const json = JSON.stringify({ format: "gigbook-test-exchange", version: 1, text, receipt: attachment, sha256 });
+    preparedFile = new File([json], downloadPackage.download, { type: "text/plain" });
+    downloadPackage.href = URL.createObjectURL(preparedFile);
+    downloadPackage.hidden = false;
+    sharePackage.hidden = !(navigator.share && navigator.canShare?.({ files: [preparedFile] }));
+    const availability = sharePackage.hidden ? "Direct share unavailable. Download the file." : "Share or download the file.";
+    exchangeStatus.textContent = `${availability} SHA-256: ${sha256}`;
+  } catch (error) {
+    exchangeStatus.textContent = `Export failed. ${error.message}`;
+  } finally {
+    setBusy(false);
+  }
+});
+
+sharePackage.addEventListener("click", async () => {
+  try {
+    await navigator.share({ files: [preparedFile] });
+  } catch (error) {
+    if (error.name !== "AbortError") {
+      exchangeStatus.textContent += " Direct share failed. Use Download file.";
+    }
+  }
+});
+
+async function readPackage(file) {
+  if (file.size > MAX_PACKAGE_BYTES) throw new Error("Test file is too large.");
+  const data = JSON.parse(await file.text());
+  if (data?.format !== "gigbook-test-exchange" || data.version !== 1 || !data.receipt) {
+    throw new Error("Unsupported GigBook test file.");
+  }
+  const { text, sha256 } = data;
+  const { name, type, base64 } = data.receipt;
+  validateFields(text, name, type);
+  if (typeof base64 !== "string" || base64.length > 4 * Math.ceil(MAX_RECEIPT_BYTES / 3)) {
+    throw new Error("Invalid or oversized receipt data.");
+  }
+  const raw = atob(base64);
+  if (!raw.length || raw.length > MAX_RECEIPT_BYTES || btoa(raw) !== base64 ||
+      await packageDigest(text, { name, type, base64 }) !== sha256) {
+    throw new Error("Receipt data or package checksum is invalid.");
+  }
+  const blob = new Blob([Uint8Array.from(raw, (character) => character.charCodeAt(0))], { type });
+  const url = URL.createObjectURL(blob);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+  } catch {
+    throw new Error("This device could not decode the mock receipt.");
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  return { record: { text, receipt: { name, blob } }, sha256 };
+}
+
+importPackage.addEventListener("change", async () => {
+  const file = importPackage.files[0];
+  if (!file) return;
+  importPackage.value = "";
+  setBusy(true);
+  try {
+    const { record, sha256 } = await readPackage(file);
+    if (!window.confirm("Replace the local test record and any unsaved edits with the received test record?")) {
+      exchangeStatus.textContent = "Import canceled.";
+      return;
+    }
+    await saveRecord(record);
+    resetPreparedFile();
+    recordText.value = record.text;
+    receipt = record.receipt;
+    receiptInput.value = "";
+    showReceipt();
+    recordStatus.textContent = "Imported record saved on this device.";
+    exchangeStatus.textContent = `Package verified and imported. SHA-256: ${sha256}`;
+  } catch (error) {
+    exchangeStatus.textContent = `Import failed. Local record kept. ${error?.message ?? ""}`;
+  } finally {
+    setBusy(false);
   }
 });
 

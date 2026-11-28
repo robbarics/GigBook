@@ -19,6 +19,7 @@
     textarea { width: 100%; min-height: 5rem; padding: .5rem; }
     button { background: #254630; color: white; border: 0; border-radius: .4rem; padding: .75rem 1rem; }
     button:disabled { opacity: .55; }
+    [hidden] { display: none; }
     img { max-width: 100%; max-height: 18rem; margin-top: 1rem; }
   </style>
 </head>
@@ -40,6 +41,15 @@
       </fieldset>
     </form>
     <p id="record-status" role="status">Opening local storage…</p>
+    <fieldset id="exchange-fields" disabled>
+      <legend>Manual AirDrop test</legend>
+      <button id="prepare-package" type="button">Prepare saved record</button>
+      <button id="share-package" type="button" hidden>Share file</button>
+      <p><a id="download-package" download="gigbook-test-exchange.txt" hidden>Download file</a></p>
+      <label for="import-package">Import received test file</label>
+      <input id="import-package" type="file" accept=".txt,text/plain">
+      <p id="exchange-status" role="status" style="overflow-wrap: anywhere"></p>
+    </fieldset>
   </main>
 </body>
 </html>
