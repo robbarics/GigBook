@@ -49,7 +49,8 @@ async function enableOfflineShell() {
 
 function showReceipt() {
   if (previewUrl) URL.revokeObjectURL(previewUrl);
-  previewUrl = receipt ? URL.createObjectURL(receipt.blob) : undefined;
+  const blob = receipt && (receipt.blob ?? new Blob([receipt.bytes], { type: receipt.type }));
+  previewUrl = blob ? URL.createObjectURL(blob) : undefined;
   preview.hidden = !previewUrl;
   attachmentStatus.textContent = receipt ? receipt.name : "No receipt attached.";
   if (previewUrl) {
@@ -77,7 +78,7 @@ function openRecord() {
       showReceipt();
       fields.disabled = false;
       exchangeFields.disabled = false;
-      exchangeStatus.textContent = "Export diagnostics ready.";
+      exchangeStatus.textContent = "Receipt byte storage ready.";
       recordStatus.textContent = read.result ? "Saved record loaded." : "Ready to save a record.";
     };
   };
@@ -87,12 +88,22 @@ preview.addEventListener("error", () => {
   attachmentStatus.textContent = "Receipt selected. This image could not be previewed.";
 });
 
-receiptInput.addEventListener("change", () => {
+receiptInput.addEventListener("change", async () => {
   const file = receiptInput.files[0];
   if (!file) return;
-  receipt = { blob: file.slice(0, file.size, file.type), name: file.name };
-  showReceipt();
-  recordStatus.textContent = "Receipt selected. Save the record to keep it.";
+  setBusy(true);
+  try {
+    const bytes = await file.arrayBuffer();
+    if (!bytes.byteLength || bytes.byteLength !== file.size) throw new Error("Incomplete receipt read.");
+    receipt = { name: file.name, type: file.type, bytes };
+    showReceipt();
+    recordStatus.textContent = "Receipt selected. Save the record to keep it.";
+  } catch {
+    recordStatus.textContent = "Could not read the selected receipt file.";
+  } finally {
+    receiptInput.value = "";
+    setBusy(false);
+  }
 });
 
 function setBusy(busy) {
@@ -127,27 +138,45 @@ function resetPreparedFile() {
   exchangeStatus.textContent = "";
 }
 
+async function readLegacyReceipt(attachment) {
+  const { name, blob } = attachment;
+  try {
+    const bytes = await blob.arrayBuffer();
+    if (!bytes.byteLength || bytes.byteLength !== blob.size) throw new Error("Incomplete receipt read.");
+    return { name, type: blob.type, bytes };
+  } catch {
+    throw new Error("Could not read the legacy receipt bytes. The saved attachment was kept.");
+  }
+}
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   setBusy(true);
   try {
-    await saveRecord({ text: recordText.value, receipt });
+    const savedReceipt = receipt?.blob ? await readLegacyReceipt(receipt) : receipt;
+    await saveRecord({ text: recordText.value, receipt: savedReceipt });
+    if (receipt !== savedReceipt) {
+      receipt = savedReceipt;
+      showReceipt();
+    }
     resetPreparedFile();
     recordStatus.textContent = "Record saved on this device.";
-  } catch {
-    recordStatus.textContent = "Save failed. The previous record is still stored.";
+  } catch (error) {
+    recordStatus.textContent = `Save failed. The previous record is still stored. ${error?.message ?? ""}`;
   } finally {
     setBusy(false);
   }
 });
 
-function receiptBase64(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result.split(",", 2)[1]);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
-  });
+function receiptBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  // Use a multiple of three so only the final Base64 chunk can have padding.
+  const chunkSize = 24 * 1024;
+  const encoded = [];
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    encoded.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))));
+  }
+  return encoded.join("");
 }
 
 async function packageDigest(text, { name, type, base64 }) {
@@ -171,20 +200,24 @@ preparePackage.addEventListener("click", async () => {
   try {
     const saved = await readSavedRecord();
     step = "check saved receipt metadata";
-    const blob = saved?.receipt?.blob;
-    if (!blob?.size) throw new Error("Save a test record with a mock receipt first.");
-    if (blob.size > MAX_RECEIPT_BYTES) throw new Error("Use a receipt file of 12 MiB or less.");
+    let attachment = saved?.receipt;
+    const size = attachment?.bytes?.byteLength ?? attachment?.blob?.size;
+    if (!size) throw new Error("Save a test record with a mock receipt first.");
+    if (size > MAX_RECEIPT_BYTES) throw new Error("Use a receipt file of 12 MiB or less.");
 
     const { text } = saved;
-    const { name } = saved.receipt;
-    const { type } = blob;
+    if (attachment.blob) {
+      step = "read legacy receipt bytes";
+      attachment = await readLegacyReceipt(attachment);
+    }
+    const { name, type, bytes } = attachment;
+    step = "encode receipt bytes";
     validateFields(text, name, type);
-    step = "read receipt bytes with FileReader";
-    const attachment = { name, type, base64: await receiptBase64(blob) };
+    const encodedReceipt = { name, type, base64: receiptBase64(bytes) };
     step = "compute SHA-256 checksum";
-    const sha256 = await packageDigest(text, attachment);
+    const sha256 = await packageDigest(text, encodedReceipt);
     step = "serialize test package";
-    const json = JSON.stringify({ format: "gigbook-test-exchange", version: 1, text, receipt: attachment, sha256 });
+    const json = JSON.stringify({ format: "gigbook-test-exchange", version: 1, text, receipt: encodedReceipt, sha256 });
     step = "construct export File";
     preparedFile = new File([json], downloadPackage.download, { type: "text/plain" });
     step = "create download URL";
@@ -229,8 +262,8 @@ async function readPackage(file) {
       await packageDigest(text, { name, type, base64 }) !== sha256) {
     throw new Error("Receipt data or package checksum is invalid.");
   }
-  const blob = new Blob([Uint8Array.from(raw, (character) => character.charCodeAt(0))], { type });
-  const url = URL.createObjectURL(blob);
+  const bytes = Uint8Array.from(raw, (character) => character.charCodeAt(0)).buffer;
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
   try {
     const image = new Image();
     image.src = url;
@@ -240,7 +273,7 @@ async function readPackage(file) {
   } finally {
     URL.revokeObjectURL(url);
   }
-  return { record: { text, receipt: { name, blob } }, sha256 };
+  return { record: { text, receipt: { name, type, bytes } }, sha256 };
 }
 
 importPackage.addEventListener("change", async () => {
