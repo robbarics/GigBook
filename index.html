@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#f8f7f3">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src blob:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
   <link rel="manifest" href="./manifest.webmanifest">
-  <script src="./app.js" defer></script>
+  <script src="./app.js" type="module"></script>
   <title>GigBook Pages Test</title>
   <style>
     :root { font: 16px system-ui, sans-serif; color: #212622; background: #f8f7f3; }
@@ -50,6 +50,45 @@
       <input id="import-package" type="file" accept=".txt,text/plain">
       <p id="exchange-status" role="status" style="overflow-wrap: anywhere"></p>
     </fieldset>
+    <section aria-labelledby="reconciliation-title">
+      <h2 id="reconciliation-title">Phase 2B reconciliation test</h2>
+      <p>Use synthetic records and one mock JPEG or PNG receipt up to 256 KiB on record A.</p>
+      <form id="choose-test-role" hidden>
+        <label for="test-role">Device</label>
+        <select id="test-role">
+          <option value="office">The Office (Mac)</option>
+          <option value="roadie">The Roadie (iPhone)</option>
+        </select>
+        <button>Start this device's test</button>
+      </form>
+      <div id="reconciliation-controls" hidden>
+        <p id="reconciliation-role"></p>
+        <p id="test-reminder"></p>
+        <form id="reconciliation-edit">
+          <label for="test-record">Record</label>
+          <select id="test-record">
+            <option>A</option><option>B</option><option>C</option>
+          </select>
+          <p id="test-archive-head"></p>
+          <label for="test-text">Record text</label>
+          <textarea id="test-text" maxlength="1000"></textarea>
+          <p id="test-receipt-name"></p>
+          <img id="test-receipt-preview" alt="Phase 2B mock receipt" hidden>
+          <label id="test-receipt-label" for="test-receipt">Attach mock receipt</label>
+          <input id="test-receipt" type="file" accept="image/jpeg,image/png">
+          <button id="save-test-edit">Save edit</button>
+          <button id="delete-test-record" type="button">Delete record</button>
+          <button id="discard-test-edit" type="button" hidden>Discard unsaved edit</button>
+        </form>
+        <div id="test-conflicts"></div>
+        <button id="prepare-reconciliation" type="button">Prepare reconciliation file</button>
+        <button id="share-reconciliation" type="button" hidden>Share reconciliation file</button>
+        <p><a id="download-reconciliation" hidden>Download reconciliation file</a></p>
+        <label for="import-reconciliation">Import reconciliation file</label>
+        <input id="import-reconciliation" type="file" accept=".txt,text/plain">
+      </div>
+      <p id="reconciliation-status" role="status" style="overflow-wrap: anywhere">Opening test storage…</p>
+    </section>
   </main>
 </body>
 </html>

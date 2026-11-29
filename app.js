@@ -1,3 +1,8 @@
+import {
+  MAX_TEST_RECEIPT_BYTES, applyExchange, archiveHead, currentRecord, editRecord,
+  makeExchange, parseExchange, reminder, resolveConflict, startReconciliation,
+} from "./reconciliation.js";
+
 const offlineStatus = document.querySelector("#offline-status");
 const recordStatus = document.querySelector("#record-status");
 const attachmentStatus = document.querySelector("#attachment-status");
@@ -65,9 +70,11 @@ function openRecord() {
   request.onupgradeneeded = () => request.result.createObjectStore("records");
   request.onerror = () => {
     recordStatus.textContent = "Could not open the local test database.";
+    document.querySelector("#reconciliation-status").textContent = recordStatus.textContent;
   };
   request.onsuccess = () => {
     database = request.result;
+    openReconciliation();
     const read = database.transaction("records").objectStore("records").get("test");
     read.onerror = () => {
       recordStatus.textContent = "Could not read the saved record.";
@@ -180,7 +187,11 @@ function receiptBase64(buffer) {
 }
 
 async function packageDigest(text, { name, type, base64 }) {
-  const data = new TextEncoder().encode(JSON.stringify([text, name, type, base64]));
+  return sha256Text(JSON.stringify([text, name, type, base64]));
+}
+
+async function sha256Text(value) {
+  const data = new TextEncoder().encode(value);
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -262,6 +273,11 @@ async function readPackage(file) {
       await packageDigest(text, { name, type, base64 }) !== sha256) {
     throw new Error("Receipt data or package checksum is invalid.");
   }
+  const bytes = await decodeReceipt(raw, type);
+  return { record: { text, receipt: { name, type, bytes } }, sha256 };
+}
+
+async function decodeReceipt(raw, type) {
   const bytes = Uint8Array.from(raw, (character) => character.charCodeAt(0)).buffer;
   const url = URL.createObjectURL(new Blob([bytes], { type }));
   try {
@@ -273,7 +289,7 @@ async function readPackage(file) {
   } finally {
     URL.revokeObjectURL(url);
   }
-  return { record: { text, receipt: { name, type, bytes } }, sha256 };
+  return bytes;
 }
 
 importPackage.addEventListener("change", async () => {
@@ -302,9 +318,262 @@ importPackage.addEventListener("change", async () => {
   }
 });
 
+function openReconciliation() {
+  const chooseRole = document.querySelector("#choose-test-role");
+  const controls = document.querySelector("#reconciliation-controls");
+  const status = document.querySelector("#reconciliation-status");
+  const edit = document.querySelector("#reconciliation-edit");
+  const record = document.querySelector("#test-record");
+  const text = document.querySelector("#test-text");
+  const receiptInput = document.querySelector("#test-receipt");
+  const picture = document.querySelector("#test-receipt-preview");
+  const discard = document.querySelector("#discard-test-edit");
+  const conflicts = document.querySelector("#test-conflicts");
+  const prepare = document.querySelector("#prepare-reconciliation");
+  const share = document.querySelector("#share-reconciliation");
+  const download = document.querySelector("#download-reconciliation");
+  const incoming = document.querySelector("#import-reconciliation");
+  const key = "phase-2b";
+  let state;
+  let selected = record.value;
+  let busy = false;
+  let file;
+  let pictureUrl;
+
+  function dirty() {
+    return text.value !== currentRecord(state, selected).text || receiptInput.files.length > 0;
+  }
+
+  function refreshReminder() {
+    document.querySelector("#test-reminder").textContent = reminder(state);
+  }
+
+  function render() {
+    chooseRole.hidden = Boolean(state);
+    controls.hidden = !state;
+    if (!state) return;
+    refreshReminder();
+    document.querySelector("#reconciliation-role").textContent =
+      state.role === "office" ? "The Office" : "The Roadie";
+    const current = currentRecord(state, selected);
+    const canonical = archiveHead(state, selected);
+    const pendingLabel = state.declined.includes(current.id) ? " · Office kept its version. Local revision retained." :
+      current.id !== canonical.id ? " · Local revision pending" : "";
+    const describe = (revision) => revision.deleted ? "Deleted" : revision.text;
+    document.querySelector("#test-archive-head").textContent = `Office archive: ${describe(canonical)}${pendingLabel}`;
+    text.value = current.text;
+    receiptInput.value = "";
+    text.disabled = current.deleted;
+    document.querySelector("#save-test-edit").disabled = current.deleted;
+    document.querySelector("#delete-test-record").disabled = current.deleted;
+    receiptInput.hidden = selected !== "A" || current.deleted || Boolean(current.receipt);
+    document.querySelector("#test-receipt-label").hidden = receiptInput.hidden;
+    discard.hidden = true;
+    document.querySelector("#test-receipt-name").textContent = current.receipt?.name ?? "";
+    if (pictureUrl) URL.revokeObjectURL(pictureUrl);
+    pictureUrl = undefined;
+    picture.hidden = !current.receipt;
+    if (current.receipt) {
+      const { type, base64 } = current.receipt;
+      const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+      pictureUrl = URL.createObjectURL(new Blob([bytes], { type }));
+      picture.src = pictureUrl;
+    } else {
+      picture.removeAttribute("src");
+    }
+
+    conflicts.replaceChildren();
+    for (const revision of [...state.conflicts, ...state.reviewed]) {
+      const head = archiveHead(state, revision.record);
+      const details = document.createElement("p");
+      const note = state.reviewed.includes(revision) ? "Office choice recorded" : `Office: ${describe(head)}`;
+      details.textContent = `Record ${revision.record} · ${note} · Roadie: ${describe(revision)}` +
+        (revision.receipt ? ` · Roadie receipt: ${revision.receipt.name}` : "");
+      conflicts.append(details);
+      if (state.reviewed.includes(revision)) continue;
+      for (const [role, label] of [["office", "Keep Office version"], ["roadie", "Adopt Roadie version"]]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.addEventListener("click", () => run(async () => {
+          requireSaved();
+          return update((draft) => {
+            resolveConflict(draft, revision.id, head.id, role);
+            return role === "office" ? "Office version kept. Roadie revision retained for review." :
+              "Roadie revision adopted. Prepare a return file to acknowledge it.";
+          });
+        }));
+        conflicts.append(button);
+      }
+    }
+  }
+
+  function requireSaved() {
+    if (dirty()) throw new Error("Save or discard the unsaved edit first.");
+  }
+
+  function update(change) {
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction("records", "readwrite");
+      const store = transaction.objectStore("records");
+      const request = store.get(key);
+      let next;
+      let result;
+      let failure;
+      request.onsuccess = () => {
+        try {
+          next = request.result;
+          result = change(next);
+          store.put(next, key);
+        } catch (error) {
+          failure = error;
+          transaction.abort();
+        }
+      };
+      transaction.oncomplete = () => {
+        state = next;
+        render();
+        resolve(result);
+      };
+      transaction.onabort = () => reject(failure ?? transaction.error ?? new Error("Local write aborted."));
+    });
+  }
+
+  function run(action) {
+    if (busy) return;
+    busy = true;
+    chooseRole.inert = true;
+    controls.inert = true;
+    Promise.resolve().then(action).then((message) => {
+      status.textContent = message;
+    }).catch((error) => {
+      status.textContent = `Test operation failed. ${error.message}`;
+    }).finally(() => {
+      busy = false;
+      chooseRole.inert = false;
+      controls.inert = false;
+    });
+  }
+
+  chooseRole.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const role = document.querySelector("#test-role").value;
+    run(() => new Promise((resolve, reject) => {
+      const transaction = database.transaction("records", "readwrite");
+      const next = startReconciliation(role);
+      transaction.objectStore("records").add(next, key);
+      transaction.oncomplete = () => {
+        state = next;
+        render();
+        resolve("Three synthetic test records ready.");
+      };
+      transaction.onabort = () => reject(transaction.error);
+    }));
+  });
+
+  record.addEventListener("change", () => {
+    if (dirty()) {
+      record.value = selected;
+      status.textContent = "Save or discard the unsaved edit before switching records.";
+      return;
+    }
+    selected = record.value;
+    render();
+  });
+  edit.addEventListener("input", () => { discard.hidden = !dirty(); });
+  edit.addEventListener("change", () => { discard.hidden = !dirty(); });
+  discard.addEventListener("click", render);
+
+  edit.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(async () => {
+      const expectedId = currentRecord(state, selected).id;
+      const image = receiptInput.files[0];
+      let receipt = null;
+      if (image) {
+        if (!image.size || image.size > MAX_TEST_RECEIPT_BYTES) throw new Error("Use a mock receipt up to 256 KiB.");
+        const base64 = receiptBase64(await image.arrayBuffer());
+        await decodeReceipt(atob(base64), image.type);
+        receipt = { name: image.name, type: image.type, base64 };
+      }
+      return update((draft) => {
+        editRecord(draft, selected, expectedId, { text: text.value, deleted: false, receipt });
+        return "Test record saved.";
+      });
+    });
+  });
+
+  document.querySelector("#delete-test-record").addEventListener("click", () => run(() => {
+    requireSaved();
+    if (!window.confirm(`Delete synthetic record ${selected}?`)) return "Deletion canceled.";
+    const expectedId = currentRecord(state, selected).id;
+    return update((draft) => {
+      editRecord(draft, selected, expectedId, { deleted: true });
+      return "Test deletion saved.";
+    });
+  }));
+
+  prepare.addEventListener("click", () => run(async () => {
+    requireSaved();
+    const payload = JSON.stringify(makeExchange(state));
+    const sha256 = await sha256Text(payload);
+    const contents = JSON.stringify({ format: "gigbook-test-reconciliation", version: 1, payload, sha256 });
+    if (new Blob([contents]).size > MAX_PACKAGE_BYTES) throw new Error("Test history exceeds the file size limit.");
+    if (file) URL.revokeObjectURL(download.href);
+    const name = `gigbook-test-${state.role === "office" ? "return" : "changes"}.txt`;
+    file = new File([contents], name, { type: "text/plain" });
+    download.href = URL.createObjectURL(file);
+    download.download = name;
+    download.hidden = false;
+    share.hidden = !(navigator.share && navigator.canShare?.({ files: [file] }));
+    return `Prepared snapshot of saved revisions. SHA-256: ${sha256}`;
+  }));
+
+  // Invoke the system share sheet directly from the tap to retain user activation.
+  share.addEventListener("click", async () => {
+    try {
+      await navigator.share({ files: [file] });
+    } catch (error) {
+      if (error.name !== "AbortError") status.textContent = "Sharing failed. Use Download reconciliation file.";
+    }
+  });
+
+  incoming.addEventListener("change", () => {
+    const received = incoming.files[0];
+    incoming.value = "";
+    if (!received) return;
+    run(async () => {
+      requireSaved();
+      if (received.size > MAX_PACKAGE_BYTES) throw new Error("Test file is too large.");
+      const { format, version, payload, sha256 } = JSON.parse(await received.text()) ?? {};
+      if (format !== "gigbook-test-reconciliation" || version !== 1 ||
+          typeof payload !== "string" || await sha256Text(payload) !== sha256) {
+        throw new Error("Unsupported test file or invalid checksum.");
+      }
+      const exchange = parseExchange(JSON.parse(payload));
+      const revisions = exchange.revisions ?? Object.values(exchange.archive).flat();
+      const images = new Map(revisions.filter((revision) => revision.receipt)
+        .map(({ receipt }) => [`${receipt.type}:${receipt.base64}`, receipt]));
+      for (const { base64, type } of images.values()) await decodeReceipt(atob(base64), type);
+      const result = await update((draft) => applyExchange(draft, exchange));
+      return `${result} SHA-256: ${sha256}`;
+    });
+  });
+
+  const read = database.transaction("records").objectStore("records").get(key);
+  read.onsuccess = () => {
+    state = read.result;
+    render();
+    status.textContent = state ? "Phase 2B test records loaded." : "Choose the role for this installation.";
+    setInterval(() => { if (state) refreshReminder(); }, 1000);
+  };
+  read.onerror = () => { status.textContent = "Could not read reconciliation test storage."; };
+}
+
 enableOfflineShell();
 if ("indexedDB" in window) {
   openRecord();
 } else {
   recordStatus.textContent = "Local database storage is unavailable.";
+  document.querySelector("#reconciliation-status").textContent = recordStatus.textContent;
 }

@@ -1,6 +1,6 @@
-const CACHE_NAME = "gigbook-pages-probe-shell-v4";
+const CACHE_NAME = "gigbook-pages-probe-shell-v5";
 const scope = new URL(self.registration.scope);
-const shell = ["index.html", "app.js", "manifest.webmanifest"].map(
+const shell = ["index.html", "app.js", "reconciliation.js", "manifest.webmanifest"].map(
   (file) => new URL(file, scope).href,
 );
 
