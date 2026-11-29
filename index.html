@@ -11,11 +11,13 @@
   <style>
     :root { font: 16px system-ui, sans-serif; color: #212622; background: #f8f7f3; }
     body { margin: 0; }
-    main { max-width: 32rem; margin: 0 auto; padding: 1.5rem; }
+    main { max-width: 32rem; margin: 0 auto; padding: 1.5rem; overflow-wrap: anywhere; }
     h1 { margin-bottom: .4rem; }
-    label, textarea, input, button { display: block; margin-top: .65rem; }
+    fieldset { min-inline-size: 0; }
+    label, textarea, input, button, select { display: block; margin-top: .65rem; }
     label { font-weight: 600; }
-    textarea, input, button { box-sizing: border-box; max-width: 100%; font: inherit; }
+    textarea, input, button, select { box-sizing: border-box; max-width: 100%; font: inherit; }
+    input[type="file"] { width: 100%; min-width: 0; }
     textarea { width: 100%; min-height: 5rem; padding: .5rem; }
     button { background: #254630; color: white; border: 0; border-radius: .4rem; padding: .75rem 1rem; }
     button:disabled { opacity: .55; }
@@ -47,15 +49,17 @@
       <button id="share-package" type="button" hidden>Share file</button>
       <p><a id="download-package" download="gigbook-test-exchange.txt" hidden>Download file</a></p>
       <label for="import-package">Import received test file</label>
-      <input id="import-package" type="file" accept=".txt,text/plain">
-      <p id="exchange-status" role="status" style="overflow-wrap: anywhere"></p>
+      <input id="import-package" type="file" accept=".txt,text/plain" aria-describedby="exchange-import-hint">
+      <p id="exchange-import-hint">On Mac, you can also drag the file onto Choose File.</p>
+      <p id="exchange-status" role="status"></p>
     </fieldset>
     <section aria-labelledby="reconciliation-title">
       <h2 id="reconciliation-title">Phase 2B reconciliation test</h2>
       <p>Use synthetic records and one mock JPEG or PNG receipt up to 256 KiB on record A.</p>
       <form id="choose-test-role" hidden>
         <label for="test-role">Device</label>
-        <select id="test-role">
+        <select id="test-role" required>
+          <option value="" disabled selected>Select a device</option>
           <option value="office">The Office (Mac)</option>
           <option value="roadie">The Roadie (iPhone)</option>
         </select>
@@ -85,9 +89,11 @@
         <button id="share-reconciliation" type="button" hidden>Share reconciliation file</button>
         <p><a id="download-reconciliation" hidden>Download reconciliation file</a></p>
         <label for="import-reconciliation">Import reconciliation file</label>
-        <input id="import-reconciliation" type="file" accept=".txt,text/plain">
+        <input id="import-reconciliation" type="file" accept=".txt,text/plain" aria-describedby="reconciliation-import-hint">
+        <p id="reconciliation-import-hint">On Mac, you can also drag the file onto Choose File.</p>
+        <button id="reset-reconciliation" type="button">Reset Phase 2B Test</button>
       </div>
-      <p id="reconciliation-status" role="status" style="overflow-wrap: anywhere">Opening test storage…</p>
+      <p id="reconciliation-status" role="status">Opening test storage…</p>
     </section>
   </main>
 </body>

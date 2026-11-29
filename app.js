@@ -320,6 +320,7 @@ importPackage.addEventListener("change", async () => {
 
 function openReconciliation() {
   const chooseRole = document.querySelector("#choose-test-role");
+  const roleInput = document.querySelector("#test-role");
   const controls = document.querySelector("#reconciliation-controls");
   const status = document.querySelector("#reconciliation-status");
   const edit = document.querySelector("#reconciliation-edit");
@@ -457,7 +458,7 @@ function openReconciliation() {
 
   chooseRole.addEventListener("submit", (event) => {
     event.preventDefault();
-    const role = document.querySelector("#test-role").value;
+    const role = roleInput.value;
     run(() => new Promise((resolve, reject) => {
       const transaction = database.transaction("records", "readwrite");
       const next = startReconciliation(role);
@@ -470,6 +471,31 @@ function openReconciliation() {
       transaction.onabort = () => reject(transaction.error);
     }));
   });
+
+  document.querySelector("#reset-reconciliation").addEventListener("click", () => run(() => {
+    if (!window.confirm("Reset Phase 2B on this device? This deletes its Phase 2B test records and pending changes. Phase 2A data is kept.")) {
+      return "Phase 2B reset canceled.";
+    }
+
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction("records", "readwrite");
+      transaction.objectStore("records").delete(key);
+      transaction.oncomplete = () => {
+        clearPreparedFile();
+        if (pictureUrl) URL.revokeObjectURL(pictureUrl);
+        pictureUrl = undefined;
+        picture.removeAttribute("src");
+        receiptInput.value = "";
+        chooseRole.reset();
+        edit.reset();
+        selected = record.value;
+        state = undefined;
+        render();
+        resolve("Phase 2B reset. Choose the role for this installation.");
+      };
+      transaction.onabort = () => reject(transaction.error ?? new Error("Reset aborted. Phase 2B test kept."));
+    });
+  }));
 
   record.addEventListener("change", () => {
     if (dirty()) {
@@ -513,13 +539,22 @@ function openReconciliation() {
     });
   }));
 
+  function clearPreparedFile() {
+    if (file) URL.revokeObjectURL(download.href);
+    file = undefined;
+    download.removeAttribute("href");
+    download.removeAttribute("download");
+    download.hidden = true;
+    share.hidden = true;
+  }
+
   prepare.addEventListener("click", () => run(async () => {
     requireSaved();
     const payload = JSON.stringify(makeExchange(state));
     const sha256 = await sha256Text(payload);
     const contents = JSON.stringify({ format: "gigbook-test-reconciliation", version: 1, payload, sha256 });
     if (new Blob([contents]).size > MAX_PACKAGE_BYTES) throw new Error("Test history exceeds the file size limit.");
-    if (file) URL.revokeObjectURL(download.href);
+    clearPreparedFile();
     const name = `gigbook-test-${state.role === "office" ? "return" : "changes"}.txt`;
     file = new File([contents], name, { type: "text/plain" });
     download.href = URL.createObjectURL(file);
